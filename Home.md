@@ -1287,3 +1287,331 @@ plt.xticks([0,1],['사고 없음','사고 발생'])
 plt.show()
 </code>
 </pre>
+
+![](https://user-images.githubusercontent.com/38639197/105117783-76764980-5b10-11eb-83bf-5001e0dcf48e.png)
+
+몇몇 휴게소의 경우, 휴게소 근처에서 15분 전 교통사고가 발생한 경우 밀집도가 더욱 높게 나타난다.
+
+<pre>
+<code>
+plt.figure(figsize=(8,5))
+sns.scatterplot(data=final, x='평균체류시간',y='밀집도')
+plt.title("평균 체류시간에 따른 휴게소 밀집도", fontdict={'fontsize':15})
+plt.show()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105118054-fac8cc80-5b10-11eb-8c29-1b89dec228e2.png)
+
+평균쳬류시간과 밀집도는 큰 상관관계는 없는 듯 하나, 체류시간이 높은 경우 밀집도도 매우 높게 나타나는 것을 확인할 수 있다.
+
+<pre>
+<code>
+plt.figure(figsize=(8,5))
+
+sns.lineplot(data=final[final['위험도']==1], x='hour',y='밀집도',ci=None, label='위험도 1단계')
+sns.lineplot(data=final[final['위험도']==2], x='hour',y='밀집도',ci=None, label='위험도 2단계')
+sns.lineplot(data=final[final['위험도']==3], x='hour',y='밀집도',ci=None, label='위험도 3단계')
+
+plt.title("시간에 따른 코로나 확산 위험도별 휴게소 밀집도", fontdict={'fontsize':15})
+plt.show()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105118112-2481f380-5b11-11eb-80a4-b098774fc790.png)
+
+타겟변수이 위험도별로 시간에 따른 밀집도를 시각화해보면, 위험도 3단계는 6시에서 20시 사이에만 분포함을 확인할 수 있다.
+
+### 2-3. 휴게소 밀집도 예측 모델링
+  * 분류 알고리즘으로 랜덤포레스트, SVM, LightGBM, XGBoost 사용
+
+<pre>
+<code>
+# 모델링에 필요한 라이브러리
+
+from sklearn.model_selection import train_test_split
+from sklearn.model_selection import GridSearchCV, RandomizedSearchCV, cross_val_score
+from sklearn.pipeline import make_pipeline, Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import OneHotEncoder, LabelEncoder
+from sklearn.compose import ColumnTransformer
+from sklearn.metrics import make_scorer, precision_score, f1_score, recall_score, accuracy_score, average_precision_score # Evaluation
+from sklearn.metrics import precision_score, recall_score, classification_report
+
+# 모델 저장 라이브러리
+from sklearn import datasets
+import pickle
+import joblib
+</code>
+</pre>
+
+<pre>
+<code>
+# 모델링을 위한 데이터프레임
+final = pd.read_csv('final.csv', parse_dates=['datetime_15'])
+final.drop(['Unnamed: 0'], axis=1, inplace=True)
+
+# 15분 후 위험도 결측치 처리
+for i in range(len(final)):
+  if final.isnull().loc[i, '15분 후 위험도'] == True:
+    final.loc[(final['datetime_15'] == final.loc[i, 'datetime_15'] + timedelta(minutes = 15)) & (final['휴게소명'] == final.loc[i, '휴게소명']),  '위험도']
+
+# dtype 변경
+final['상대적 위치'] = final['상대적 위치'].astype('float')
+final['도로점용면적'] = final['도로점용면적'].astype('float')
+
+df1 = final.drop(['datetime_15','밀집도','위험도', '30분 후 위험도','15분 후 밀집도','30분 후 밀집도'], axis=1).dropna()
+df2 = final.drop(['datetime_15','밀집도','위험도', '30분 후 위험도','15분 후 밀집도','30분 후 밀집도'], axis=1).dropna(subset=['15분 후 위험도'])
+</code>
+</pre>
+
+<pre>
+<code>
+# 사용할 입력변수
+features = df1.columns
+
+X = df1[features].drop('15분 후 위험도', axis=1)
+y = df1['15분 후 위험도']
+
+# 연속형 변수 처리
+numeric_features = X.select_dtypes("float").columns.to_list()
+numeric_transformer = Pipeline(steps=[('scaler', StandardScaler())])
+
+# 범주형 변수 처리
+categorical_features = X.select_dtypes("object").columns.to_list()
+categorical_transformer = Pipeline(steps=[('onehot', OneHotEncoder(handle_unknown='ignore'))])
+
+# column transformer
+preprocessor = ColumnTransformer(
+    transformers=[
+        ('num', numeric_transformer, numeric_features),
+        ('cat', categorical_transformer, categorical_features)])
+
+# 훈련세트/테스트세트 나누기
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.3, stratify=y, random_state=2020)
+</code>
+</pre>
+
+랜덤포레스트로 변수 중요도 확인
+
+<pre>
+<code>
+## randomForest Variable Importance
+from sklearn.ensemble import RandomForestClassifier
+
+# random forest pipeline
+pipe_rf = make_pipeline(preprocessor,RandomForestClassifier(random_state=2020)) 
+pipe_rf.fit(X_train, y_train)
+y_pred = pipe_rf.predict(X_test)
+print('테스트 정확도: %.3f' % pipe_rf.score(X_test, y_test))
+
+#variable importance
+rf = RandomForestClassifier(random_state=2020)
+rf.fit(pd.get_dummies(X_train), y_train)
+importances = rf.feature_importances_
+indices = np.argsort(importances)
+
+plt.figure(figsize=(10,10))
+plt.title('Feature Importances')
+plt.barh(range(len(indices)), importances[indices], color='tab:purple', align='center')
+plt.yticks(range(len(indices)), [pd.get_dummies(X_train).columns[i] for i in indices])
+plt.xlabel('Relative Importance')
+plt.show()
+</code>
+</pre>
+
+테스트 정확도: 0.932
+
+![](https://user-images.githubusercontent.com/38639197/105118462-cc97bc80-5b11-11eb-9353-f834ff3454bb.png)
+
+변수 중요도를 시각화해본 결과, 휴게소 근처 구간의 교통량이 중요한 변수임을 알 수 있다. 다음으로는 도로점용면적, 직전 휴게소와의 거리, 시간대(hour) 등이 중요한 변수로 드러났다. 한편, 휴게소명, 휴게소 종류와 같은 휴게소의 일반적 특성을 나타내는 변수는 밀집도를 분류하는데 있어 큰 역할을 하지 못했다.
+
+<pre>
+<code>
+## SVM 
+from sklearn.svm import SVC
+
+# svm pipeline
+pipe_svm = make_pipeline(preprocessor,SVC())
+
+# 파라미터 목록
+param_grid = [{'svc__C': [1,5,10,50,100],
+               'svc__gamma': [0.001,0.01,0.1,1],
+               'svc__kernel': ['rbf']}]
+
+# 다양한 측도를 사용 
+scorers = {'accuracy': make_scorer(accuracy_score),
+           'precision': make_scorer(precision_score, average = 'macro'),
+           'recall': make_scorer(recall_score, average = 'macro'),
+           'f1_macro': make_scorer(f1_score, average = 'macro'),
+           'f1_weighted': make_scorer(f1_score, average = 'weighted')}
+
+# 그리드서치
+gs_svm = GridSearchCV(estimator=pipe_svm,
+                  param_grid=param_grid,
+                  scoring=scorers,
+                  refit='f1_weighted',
+                  cv=5,
+                  n_jobs=-1)
+
+gs_svm.fit(X_train, y_train)
+
+print("최적의 매개변수 조합: %s" %gs_svm.best_params_)
+print("CV 정확도: %.3f" %gs_svm.best_score_)
+
+clf_svm = gs_svm.best_estimator_
+print("테스트 정확도: %.3f" % clf_svm.score(X_test, y_test))
+</code>
+</pre>
+
+최적의 매개변수 조합: {'svc__C': 10, 'svc__gamma': 0.01, 'svc__kernel': 'rbf'}
+CV 정확도: 0.925
+테스트 정확도: 0.921
+
+<pre>
+<code>
+# 결과:
+print(classification_report(y_test, clf_svm.predict(X_test)))
+</code>
+</pre>
+<pre>
+<code>
+             precision    recall  f1-score   support
+
+         1.0       0.95      0.97      0.96       714
+         2.0       0.82      0.76      0.79       174
+         3.0       0.71      0.67      0.69        15
+
+    accuracy                           0.92       903
+   macro avg       0.83      0.80      0.81       903
+weighted avg       0.92      0.92      0.92       903
+</code>
+</pre>
+
+
+<pre>
+<code>
+# 모델 저장하기
+joblib.dump(clf_svm, './clf_svm.pkl')
+</code>
+</pre>
+
+['./clf_svm.pkl']
+
+서포트 벡터 머신(SVM) 모델의 성능을 살펴보면, 1이라고 예측한 데이터의 95%가 실제로 1이었고 2라고 예측한 데이터의 82%가 실제로 2였으며, 3이라고 예측한 데이터의 71%가 실제로 3이었다. 또한 실제 1인 데이터 중의 97%가 1로 판별되었고 2인 데이터 중 76%가 2로 판별되었으며 3인 데이터 중 67%가 3으로 판별되었다.
+
+모델의 정확도는 92%이고, 단순평균한 precision / recall / f1-score 값은 각각 0.83, 0.80, 0.81이다. 가중평균한 precision / recall / f1-score 값은 모두 0.92로 단순평균한 값들보다 높게 나왔다. 이는 표본의 갯수가 많은 클래스 1에 대해서 모델이 정확하게 예측했기 때문인 것으로 보인다.
+
+<pre>
+<code>
+# 범주형 변수 인코딩
+labelencoder = LabelEncoder()
+df2['휴게소종류'] = labelencoder.fit_transform(df2['휴게소종류']) # 간이휴게소(0), 일반휴게소(1)로 변환 
+
+cat_features = ['휴게소명', '휴게소종류','경정비가능여부','LPG충전소유무','전기차충전소유무', '쉼터유무', 
+                '오전/오후', '식사시간대', '밀집도높은시간대', '연휴첫째날', '교통사고발생'] 
+for col in cat_features:  
+  df2[col] = df2[col].astype('category') 
+
+# 데이터셋을 X변수와 y변수로 나눈 뒤, train과 test로 분리하는 함수 split을 정의하기  
+def split(df):
+  df_y = df2["15분 후 위험도"]
+  df_x = df2.drop(["15분 후 위험도"], axis=1, inplace=False) 
+
+  from sklearn.model_selection import train_test_split
+  X_train, X_test, y_train, y_test = train_test_split(df_x, df_y, test_size = 0.3, stratify=df_y, random_state = 2020)
+
+  return X_train, X_test, y_train, y_test 
+
+# 함수 split을 데이터에 적용하기 
+X_train, X_test, y_train, y_test = split(df2)
+</code>
+</pre>
+
+<pre>
+<code>
+# NEW
+## XGBClassifier
+from xgboost import XGBClassifier
+
+# XGBClassifier pipeline
+pipe_xgb = make_pipeline(preprocessor,XGBClassifier())
+
+# 파라미터 목록
+learning_rate = [0.1, 0.15, 0.2]
+num_iterations = [10000]
+max_depth = [3, 4, 5]
+min_child_weight = [1, 5, 10]
+gamma = [0.5, 1, 5]
+
+param_grid = [{'xgbclassifier__objective':['multi:softmax'],
+               'xgbclassifier__max_depth': max_depth,
+               'xgbclassifier__learning_rate': learning_rate,
+               'xgbclassifier__num_iterations': num_iterations,
+               'xgbclassifier__min_child_weight': min_child_weight,
+               'xgbclassifier__gamma': gamma}]
+
+# 그리드서치
+gs_xgb = GridSearchCV(estimator=pipe_xgb,
+                  param_grid=param_grid,
+                  scoring='f1_micro',
+                  cv=5)
+
+gs_xgb.fit(X_train, y_train)
+
+print("최적의 매개변수 조합: %s" %gs_xgb.best_params_)
+print("CV 정확도: %.3f" %gs_xgb.best_score_)
+
+clf_xgb = gs_xgb.best_estimator_
+print("테스트 정확도: %.3f" % clf_xgb.score(X_test, y_test))
+</code>
+</pre>
+
+최적의 매개변수 조합: {'xgbclassifier__gamma': 1, 'xgbclassifier__learning_rate': 0.2, 'xgbclassifier__max_depth': 5, 'xgbclassifier__min_child_weight': 1, 'xgbclassifier__num_iterations': 10000, 'xgbclassifier__objective': 'multi:softmax'}
+CV 정확도: 0.927
+테스트 정확도: 0.927
+
+<pre>
+<code>
+# Result:
+print(classification_report(y_test, clf_xgb.predict(X_test)))
+</code>
+</pre>
+
+<pre>
+<code>
+               precision    recall  f1-score   support
+
+         1.0       0.95      0.97      0.96       839
+         2.0       0.85      0.85      0.85       254
+         3.0       0.86      0.66      0.75        47
+
+    accuracy                           0.93      1140
+   macro avg       0.89      0.83      0.85      1140
+weighted avg       0.93      0.93      0.93      1140
+</code>
+</pre>
+
+<pre>
+<code>
+# 모델 저장하기
+joblib.dump(clf_xgb, './clf_xgb.pkl')
+</code>
+</pre>
+
+['./clf_xgb.pkl']
+XGBoost 모델의 성능을 살펴보면, 1이라고 예측한 데이터의 95%가 실제로 1이었고 2라고 예측한 데이터의 84%가 실제로 2였으며, 3이라고 예측한 데이터의 86%가 실제로 3이었다. 또한 실제 1인 데이터 중의 95%가 1로 판별되었고 2인 데이터 중 83%가 2로 판별되었으며 3인 데이터 중 68%가 3으로 판별되었다.
+
+모델의 정확도는 92%이고, 단순평균한 precision / recall / f1-score 값은 각각 0.89, 0.83, 0.85이다. 가중평균한 precision / recall / f1-score 값은 모두 0.92로 단순평균한 값들보다 높게 나왔다. 이는 표본의 갯수가 많은 클래스 1에 대해서 모델이 정확하게 예측했기 때문인 것으로 보인다.
+
+<pre>
+<code>
+
+</code>
+</pre>
+
+<pre>
+<code>
+
+</code>
+</pre>
