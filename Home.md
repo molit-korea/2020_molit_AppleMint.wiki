@@ -1606,12 +1606,268 @@ XGBoost 모델의 성능을 살펴보면, 1이라고 예측한 데이터의 95%�
 
 <pre>
 <code>
+## LightGBM
+import lightgbm as lgb
 
+# 파라미터 값 설정 
+params = {'learning_rate': 0.05,
+          'max_depth': 10,
+          'num_iterations': 1000,  
+          'boosting_type': 'gbdt',
+
+          'sub_feature': 0.5, 
+          'num_leaves': 10,
+          'min_data': 50,
+          'min_child_samples': 20,
+          'subsample': 0.8
+          } 
+
+# 그리드서칭 시행할 하이퍼파라미터
+gridParams = {'max_depth' : [3, 5, 7], # 나무 깊이
+    'learning_rate': [0.01, 0.05, 0.1, 0.2], # 훈련량 
+    'num_iterations': [1000], # 반복량
+    'min_child_weight' : [5, 10, 20]}
+
+# 다양한 측도를 사용 
+scorers = {'accuracy': make_scorer(accuracy_score),
+           'precision': make_scorer(precision_score, average = 'macro'),
+           'recall': make_scorer(recall_score, average = 'macro'),
+           'f1_macro': make_scorer(f1_score, average = 'macro'),
+           'f1_weighted': make_scorer(f1_score, average = 'weighted')}
+
+# 모델 만들기 
+lgb_model_GS = lgb.LGBMClassifier(boosting_type= 'gbdt', objective='multiclass', metric='multi_logloss', num_class=3, categorical_feature=cat_features,
+                               learning_rate = params['learning_rate'], max_depth = params['max_depth'], num_iterations = params['num_iterations'], 
+                               num_leaves = params['num_leaves'], 
+                               min_data = params['min_data'], min_child_samples = params['min_child_samples'], subsample=params['subsample'],
+                               n_jobs = 6, random_state =2020)  
+
+# 그리드 만들기 
+grid = GridSearchCV(lgb_model_GS, gridParams, scoring=scorers, refit='f1_weighted', return_train_score=True,
+                    verbose=0, cv=2, n_jobs=2)
+# 그리드 실행 
+grid.fit(X_train, y_train) 
+
+# GridSearchCV 결과를 추출해 데이터 프레임으로 반환
+scores_df = pd.DataFrame(grid.cv_results_)
+
+# 최적의 하이퍼파라미터로 업데이트 
+params['learning_rate'] = grid.best_params_['learning_rate']
+params['max_depth'] = grid.best_params_['max_depth']
+params['min_child_weight'] = grid.best_params_['min_child_weight']
+params['num_iterations'] = grid.best_params_['num_iterations']
+
+# GridSearchCV의 refit으로 학습된 estimator 반환
+estimator_best = grid.best_estimator_
+
+# 구축한 모델로 검증데이터 예측 
+y_pred_best = lgb_model_GS.fit(X_train, y_train, categorical_feature='auto') 
 </code>
 </pre>
 
 <pre>
 <code>
+/usr/local/lib/python3.6/dist-packages/lightgbm/engine.py:118: UserWarning: Found `num_iterations` in params. Will use it instead of argument
+  warnings.warn("Found `{}` in params. Will use it instead of argument".format(alias))
+/usr/local/lib/python3.6/dist-packages/lightgbm/basic.py:741: UserWarning: categorical_feature keyword has been found in `params` and will be ignored.
+Please use categorical_feature argument of the Dataset constructor to pass this parameter.
+  .format(key))
+/usr/local/lib/python3.6/dist-packages/lightgbm/basic.py:762: UserWarning: categorical_feature in param dict is overridden.
+  warnings.warn('categorical_feature in param dict is overridden.')
+</code>
+</pre>
+
+<pre>
+<code>
+# 결과:
+from sklearn.metrics import precision_score, recall_score, classification_report
+print(classification_report(y_test, lgb_model_GS.predict(X_test)))
+</code>
+</pre>
+
+<pre>
+<code>
+             precision    recall  f1-score   support
+
+         1.0       0.96      0.97      0.96       839
+         2.0       0.85      0.84      0.85       254
+         3.0       0.84      0.66      0.74        47
+
+    accuracy                           0.93      1140
+   macro avg       0.88      0.82      0.85      1140
+weighted avg       0.93      0.93      0.93      1140
+</code>
+</pre>
+
+위 classification_report 결과에서 1이라고 예측한 데이터의 96%가 실제로 1이었고 2라고 예측한 데이터의 85%가 실제로 2였으며, 3이라고 예측한 데이터의 84%가 실제로 3이었음을 알 수 있다. 또한 실제 1인 데이터 중의 97%가 1로 판별되었고 2인 데이터 중 84%가 2로 판별되었으며 3인 데이터 중 66%가 3으로 판별되었음을 알 수 있다.
+
+정확도는 93%이고, 단순평균한 precision / recall / f1-score 값은 각각 0.88, 0.82, 0.85이다. 가중평균한 precision / recall / f1-score 값은 모두 0.93으로 단순평균한 값들보다 높게 나왔다. 이는 표본의 갯수가 많은 클래스 1에 대해서 모델이 정확하게 예측했기 때문인 것으로 보인다.
+
+<pre>
+<code>
+# 중첩교차검증
+scores_lgb = cross_val_score(lgb_model_GS, X_train, y_train, scoring='accuracy', cv=5)
+print('CV 정확도: %.3f +/- %.3f' % (np.mean(scores_lgb),np.std(scores_lgb)))
+</code>
+</pre>
+
+<pre>
+<code>
+/usr/local/lib/python3.6/dist-packages/lightgbm/engine.py:118: UserWarning: Found `num_iterations` in params. Will use it instead of argument
+  warnings.warn("Found `{}` in params. Will use it instead of argument".format(alias))
+/usr/local/lib/python3.6/dist-packages/lightgbm/basic.py:741: UserWarning: categorical_feature keyword has been found in `params` and will be ignored.
+Please use categorical_feature argument of the Dataset constructor to pass this parameter.
+  .format(key))
+/usr/local/lib/python3.6/dist-packages/lightgbm/basic.py:762: UserWarning: categorical_feature in param dict is overridden.
+  warnings.warn('categorical_feature in param dict is overridden.')
+</code>
+</pre>
+
+
+CV 정확도: 0.934 +/- 0.004
+
+<pre>
+<code>
+# 모델 저장하기
+from sklearn import datasets
+import pickle
+import joblib
+
+joblib.dump(lgb_model_GS, './clf_lgb.pkl')
 
 </code>
 </pre>
+
+['./clf_lgb.pkl']
+
+**LightGBM을 통해 변수 중요도 확인 (gain 기반)**
+
+<pre>
+<code>
+def display_importances(feature_importance_df_, doWorst=False, n_feat=50):
+
+    # 변수 중요도 그리기 
+    if not doWorst:
+        cols = feature_importance_df_[["feature", "importance"]].groupby("feature").mean().sort_values(
+            by="importance", ascending=False)[:n_feat].index        
+    else:
+        cols = feature_importance_df_[["feature", "importance"]].groupby("feature").mean().sort_values(
+            by="importance", ascending=False)[-n_feat:].index
+    
+    mean_imp = feature_importance_df_[["feature", "importance"]].groupby("feature").mean()
+
+    global df_2_neglect 
+    df_2_neglect = mean_imp[mean_imp['importance'] < 1e-3]
+    print('The list of features with 0 importance: ')
+    print(df_2_neglect.index.values.tolist())
+    del mean_imp, df_2_neglect
+    
+    best_features = feature_importance_df_.loc[feature_importance_df_.feature.isin(cols)]
+    
+    plt.figure(figsize=(8,10))
+    sns.barplot(x="importance", y="feature", 
+                data=best_features.sort_values(by="importance", ascending=False))
+    plt.title('그리드서칭 LightGBM Features')
+    plt.tight_layout()
+    #plt.savefig('lgbm_importances.png')
+    
+importance_df = pd.DataFrame()
+importance_df["feature"] = X_train.columns.tolist()      
+importance_df["importance"] = lgb_model_GS.booster_.feature_importance('gain')
+display_importances(feature_importance_df_=importance_df, n_feat=20)
+
+# 변수 중요도 출력
+display_importances(feature_importance_df_=importance_df, doWorst=True, n_feat=20)
+</code>
+</pre>
+
+The list of features with 0 importance: 
+['15분 전 교통사고발생', '교통사고발생', '전기차충전소유무']
+The list of features with 0 importance: 
+['15분 전 교통사고발생', '교통사고발생', '전기차충전소유무']
+
+![](https://user-images.githubusercontent.com/38639197/105119239-45e3df00-5b13-11eb-9365-bfec27a51d76.png)
+
+![](https://user-images.githubusercontent.com/38639197/105119324-6d3aac00-5b13-11eb-952b-71b9db659a82.png)
+
+<pre>
+<code>
+try:
+  import shap
+except ImportError:
+  !pip install shap
+  import shap
+
+shap_values = shap.TreeExplainer(lgb_model_GS.booster_).shap_values(X_test)
+
+shap.summary_plot(shap_values, X_train, plot_type='bar')
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105119545-e33f1300-5b13-11eb-9111-ddbc04ece2f0.png)
+
+![](https://user-images.githubusercontent.com/38639197/105119617-0964b300-5b14-11eb-8c66-6f7340331725.png)
+
+LightGBM 알고리즘으로 변수 중요도를 살펴본 결과, 랜덤포레스트의 변수중요도 결과와 마찬가지로 전구간 밀도교통량 변수가 유의미한 것으로 나타났으며, 특히 전4구간이 유의미한 것으로 보인다. 변수에 대한 Class별 변수중요도를 살펴보면 hour은 모든 클래스 분류에서 중요하고 평균밀집도는 Class0과 Class1을 잘 분류했으며 '전4구간_밀도교통량'은 Class2에 대해 잘 분류한 것으로 보인다. 휴게소의 일반적인 특징들 중에서는 '연휴첫째날', 'hour'과 같이 휴게소에 사람이 몰리는 시간과 관련된 변수들과 '도로점용면적' 같이 휴게소의 크기와 관련된 변수들이 중요한 것으로 나타났다.
+한편 교통사고 발생 여부와 전기차 충전소 여부는 휴게소의 위험도를 예측하는 데 기여하지 못하는 것으로 나타났다.
+
+**정리**
+
+15분 후 위험도를 예측하는 세 가지 모델 중에서 XGBoost의 성능이 가장 좋았다.
+
+## 본론3. 드라이브스루 휴게소 위치 제안
+### 3-1. 졸음쉼터를 활용한 드라이브스루 휴게소 위치 제안
+
+![](https://drive.google.com/uc?export=view&id=1ixDbIjv8yqIC81wKRGvP0iUEpjXO_P7y)
+
+
+***
+* 고속도로에는 휴게소 외에도 곳곳에 졸음쉼터가 설치되어 필요한 경우 운전자가 휴식을 취할 수 있다. 본 분석에서는 휴게소의 밀집 위험도가 높을 때 인원을 효과적으로 분산시키기 위한 방법으로 푸드트럭을 이용한 졸음쉼터에의 드라이브 스루 휴게소 설치를 제안한다.
+* 드라이브 스루 (Drive Thru)란 자동차에서 내리지 않은 상태로 서비스를 받을 수 있는 운영 방식이다. 본 분석에서 제시하는 드라이브스루 휴게소는 졸음쉼터내 공간을 활용하여 식음료를 판매하는 푸드트럭 영업장으로 정의한다.
+* 드라이브스루 휴게소를 통해 운전자는 교통 흐름을 방해하지 않으면서 비대면 방식으로 다양한 식음료를 구매하고 차량 내에서 섭취할 수 있다.
+* 졸음쉼터를 활용한 드라이브스루 휴게소 설치를 통해 휴게소 인원 분산 외에도 기존 페스티벌 등에서 비정기적으로 영업하던 푸드트럭 자영업자들에게 영업기회 제공이라는 사회/경제적 측면에서의 효과 또한 기대할 수 있다.
+***
+
+지금까지 구축한 데이터셋을 활용하여 드라이브스루 휴게소의 위치를 제안하고자 한다. 물론 모든 휴게소 전후로 드라이브스루 휴게소가 설치된다면 좋겠지만, 본 분석에서는 드라이브스루 휴게소를 가장 우선적으로 배치해야 할 휴게소를 선정하고자 한다. 드라이브스루 휴게소가 가장 필요한 휴게소를 선정하기 위해 휴게소 밀집도, 휴게소 평균체류시간, 직전 휴게소로부터의 거리 의 세 가지 기준으로 살펴보기로 한다.
+
+### 기준 1. 휴게소 밀집도
+
+드라이브스루 휴게소가 필요한 휴게소를 찾기 위해 단연 가장 먼저 살펴보아야 할 것은 밀집도일 것이다. 분석 초반에도 언급했다시피 코로나19 확산 위험 측면에서 높은 밀집도는 곧 감염으로 이어지기 때문이다.
+
+<pre>
+<code>
+#휴게소별 연월일시에 따른 밀집도
+final['연월일시'] = final['datetime_15'].astype(str)
+
+plt.figure(figsize=(9,6))
+plt.xticks(rotation=-45)
+df=final.loc[:,['연월일시','휴게소명','밀집도']]
+sns.lineplot(data=df, x='연월일시',y='밀집도', hue='휴게소명', ci=None)
+
+plt.tick_params(
+    axis='x',          
+    which='both',      
+    bottom=False,      
+    top=False,         
+    labelbottom=False) 
+
+plt.title('연월일시에 따른 휴게소별 밀집도', fontdict={'fontsize':15})
+plt.show()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105119925-9ad42500-5b14-11eb-8c58-f91e90815e2e.png))
+
+분석 대상인 총 4일간의 휴게소별 밀집도를 살펴보면, 금강 휴게소와 천안호두 휴게소가 눈에 띄게 높은 것을 확인할 수 있다.
+
+<pre>
+<code>
+# 평균밀집도
+plt.figure(figsize=(10,5))
+df=final.sort_values(by='평균밀집도', ascending=False)
+sns.barplot(data=df, x='휴게소명',y='평균밀집도')
+plt.title('휴게소별 평균 밀집도', fontdict={'fontsize':15})
+plt.show()
+</code>
+</pre>
+
