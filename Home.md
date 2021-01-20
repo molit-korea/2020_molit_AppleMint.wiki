@@ -217,3 +217,739 @@ final.head()
 </pre>
 
 ![](https://user-images.githubusercontent.com/38639197/105011113-e5579200-5a7f-11eb-9b46-4ad96b50e678.png)
+
+5 rows × 27 columns
+
+분석의 바탕이 될 데이터셋의 컬럼은 10개 휴게소 각각에 대한 특성으로 구성되어있다.
+
+* 휴게소명
+* 휴게소의 위도, 경도
+* 휴게소 종류: 일반휴게소 / 간이휴게소
+* 휴게소의 도로점용면적, 주차면수
+* 경정비 가능 여부 (가능:1, 불가능: 0)
+* 주유소 유무 (가능:1, 불가능: 0)
+* LPG 충전소 유무 (가능:1, 불가능: 0)
+* 전기차 충전소 유무 (가능:1, 불가능: 0)
+* 버스 환승 가능 여부 (가능:1, 불가능: 0)
+* 쉼터 유무 (가능:1, 불가능: 0)
+* 화장실 유무 (가능:1, 불가능: 0)
+* 약국 유무 (가능:1, 불가능: 0)
+* 수유실 유무 (가능:1, 불가능: 0)
+* 매점 유무 (가능:1, 불가능: 0)
+* 음식점 유무 (가능:1, 불가능: 0)
+* j-6, ... j+2: 각 휴게소가 위치한 도로이정을 j라 했을 때 (6 구간 이전에 위치한 RSE 기지국의 도로이정), ...... , (2 구간 이후에 위치한 RSE 기지국의 도로이정)
+* 직전 휴게소와의 거리(km)
+* datetime_15: 15분 단위의 datetime
+
+### 1-2. DSRC 데이터 전처리
+
+**DSRC 데이터란?**
+
+***
+
+DSRC 자료는 고속도로의 핵심 모빌리티 데이터이다. 고속도로에서는 DSRC기술을 통해서 하루에 약 백만대 개별 차량의 주행 궤적 자료가 수집, 저장되고 있다.
+DSRC(Dedicated Short-Range Communication)는 단거리 무선통신 기술로 도로변에 위치한 기지국 장치와 통신영역을 통과하는 차량 탑재 장치 간 양방향 통신으로 주행 데이터를 얻는 기술이다. 기본적으로 5GHz 대역을 사용하여 데이터 전송속도가 수백 kbps이상인 통신 방식으로 정의된다. 초기의 DSRC 규격은 통행요금 징수를 목적으로 개발되어 성능이 낮았지만 이후 일본, 미국, 유럽 등에서 차세대 DSRC 시스템을 계속해서 개발하여 그 성능이 고도화되었다. 발전된 DSRC 기술로 개별 차량의 이동 경로와 속도 등 보다 정확하고 구체적인 정보를 얻을 수 있게 되었다.
+
+출처:
+* 차량 통행경로 분석체계 및 활용 고도화 방안 연구(한동희, 김수희, 박제진, 김덕녕) (2018)
+* [교통빅데이터와 모빌리티 혁신]-김주영 한국교통연구원 국가 교통 빅데이터사업단장 https://www.youtube.com/watch?v=JCbGg2QVhI4(2019.2)
+
+
+***
+
+* DSRC 데이터에서 개별 차량의 ID를 의미하는 가상OBU_ID는 하루 단위로 갱신되므로 DSRC 데이터를 활용시 하루 단위로 나누어 분석하였다.
+
+* 원본 DSRC 데이터를 불러온 후 data_prep_normal 함수를 이용하여 경부선 & 일반구간에 해당하는 데이터를 추출한다.
+
+<pre>
+<code>
+# DSRC 설명파일
+RSE = pd.read_excel('./DSRC/express_meta_document.xlsx', sheet_name='RSE', header=1)
+RSE = RSE[RSE['노선번호']==10] # 경부선만 추출
+RSE_latlong = RSE.loc[:, ['RSE_ID', '도로이정', 'RSE위치구분코드', '위도값', '경도값']]
+RSE_latlong['도로이정_id'] = RSE_latlong['도로이정'].astype(str)
+
+RSE_normal = RSE_latlong[ RSE_latlong['RSE위치구분코드'] == 1 ] # RSE위치구분코드가 일반구간
+RSE_hugeso = RSE_latlong[ RSE_latlong['RSE위치구분코드'] == 2 ] # RSE위치구분코드가 휴게소
+
+## 원하는 날짜에 대해 raw 데이터를 나눠서 불러와서(chunksize) 합친 후 경부선&일반구간만 뽑는 함수
+def data_prep_normal(day):
+    data = []
+    filename = './DSRC/DSRC_ORIGIN/DSRC_DSRC_ORIGIN_1D_1D_%s.csv' % day
+    for chunk in pd.read_csv(filename, chunksize=1e4, low_memory=False, encoding='utf-8'):
+        data.append(chunk)
+    data = pd.concat(data)
+    data_normal = pd.merge(data, RSE_normal, on=['RSE_ID','도로이정'])
+    data_normal = data_normal[data_normal['DSRC차종구분명'].isin(['1종','2종','3종'])] # 1~3종 차량
+    data_normal.drop(['노선번호','Unnamed: 9','DSRC차종구분코드','RSE위치구분코드'], axis=1, inplace=True)
+    data_normal.to_csv('dsrc%s_normal.csv' % day) 
+    del data_normal
+</code>
+</pre>
+
+<pre>
+<code>
+# data_prep_normal 함수를 이용하여 일반구간&경부선 데이터 추출 (dsrc20190204_normal, dsrc20190205_normal, dsrc20200124_normal, dsrc20200125_normal)
+dsrc20190204_normal = pd.read_csv('./DSRC/dsrc20190204_normal.csv', parse_dates=['기준일자']) 
+dsrc20190205_normal = pd.read_csv('./DSRC/dsrc20190205_normal.csv', parse_dates=['기준일자']) 
+dsrc20200124_normal = pd.read_csv('./DSRC/dsrc20200124_normal.csv', parse_dates=['기준일자']) 
+dsrc20200125_normal = pd.read_csv('./DSRC/dsrc20200125_normal.csv', parse_dates=['기준일자']) 
+</code>
+</pre>
+
+추출한 경부선 & 일반구간 데이터에 대해 preprocess 함수를 적용하여 부산 방향으로 이동하는 차량(하행) 데이터를 추출 후 초 단위 데이터를 15분 단위로 변환한다.
+
+<pre>
+<code>
+## 전처리 함수
+
+def preprocess(df): # df에 dsrc_normal 데이터 들어감
+    
+    # 날짜 및 시간 전처리
+    df['RSE수집시분초'] = df['RSE수집시분초'].apply(lambda x: '{:0>6s}'.format(str(x))) # 전체 6개 자리가 되도록 0 채우기   
+    df['datetime'] = pd.to_datetime(df['기준일자'].astype(str) + ' ' + df['RSE수집시분초'].str[:-4] + ':' + df['RSE수집시분초'].str[-4:-2] + ':' + df['RSE수집시분초'].str[-2:]) # datetime 변수 생성
+    df['hour'] = df['datetime'].dt.hour # 시
+    df['min']  = df['datetime'].dt.minute # 분
+    
+    # 불필요한 컬럼 삭제
+    df.drop(['기준일자','RSE수집시분초','RSE_ID'], axis=1, inplace=True)
+    
+    # 하행 차량 추출
+    route_df = df.groupby('가상OBU_ID').apply(lambda x: dict(zip(x.datetime, x.도로이정))).reset_index(name='route') # 개별 차량에 대한 경로 데이터
+    car_list = list(df['가상OBU_ID'].unique())
+    down_car_id = [] # 하행 차량의 가상OBU_ID 리스트
+
+    for car_id in car_list:
+        route_dic = route_df.loc[route_df['가상OBU_ID']==car_id,'route'].values[0]
+
+        is_down_index = []
+        for i in range(len(route_dic)-1):
+            if list(dict(sorted(route_dic.items())).values())[i] > list(dict(sorted(route_dic.items())).values())[i+1]:
+                is_down_index.append(1) 
+            else: is_down_index.append(0)
+
+        if (0 in is_down_index) == False: 
+            down_car_id.append(car_id) 
+    
+    # 하행 데이터
+    df_down = df[df['가상OBU_ID'].isin(down_car_id)]
+
+    # 15분 단위로 바꾸기
+    df_down['min_15'] = df_down['min'].apply(lambda x: 0 if 0<=x<=14 else (15 if 15<=x<=29 else (30 if 30<=x<=44 else (45))))
+    df_down['datetime_15'] = pd.to_datetime(df_down['datetime'].dt.date.astype(str)+" "+df_down['hour'].astype(str)+":"+df_down['min_15'].astype(str))
+    
+    return df_down 
+</code>
+</pre>
+
+<pre>
+<code>
+dsrc20190204_down = preprocess(dsrc20190204_normal) ; dsrc20190204_down.to_csv('dsrc20190204_down.csv')
+dsrc20190205_down = preprocess(dsrc20190205_normal) ; dsrc20190205_down.to_csv('dsrc20190205_down.csv')
+dsrc20200124_down = preprocess(dsrc20200124_normal) ; dsrc20200124_down.to_csv('dsrc20200124_down.csv')
+dsrc20200125_down = preprocess(dsrc20200125_normal) ; dsrc20200125_down.to_csv('dsrc20200125_down.csv')
+</code>
+</pre>
+
+<pre>
+<code>
+# 2019년 설 명절 기간의 하행 차량
+dsrc20190204_down = pd.read_csv('dsrc20190204_down.csv', parse_dates=['datetime','datetime_15'])
+dsrc20190205_down = pd.read_csv('dsrc20190205_down.csv', parse_dates=['datetime','datetime_15'])
+
+# 2020년 설 명절 기간의 하행 차량
+dsrc20200124_down = pd.read_csv('dsrc20200124_down.csv', parse_dates=['datetime','datetime_15'])
+dsrc20200125_down = pd.read_csv('dsrc20200125_down.csv', parse_dates=['datetime','datetime_15'])
+</code>
+</pre>
+
+DSRC 데이터에서 경부선의 일반구간에 위치한 기지국에 대해서만 추출 후 부산 방향으로 이동하는 차량만을 포함하는 데이터셋을 만들었다. (dsrcYYYYMMDD_down)
+이제 이 DSRC 데이터를 사용하여 휴게소 이용 인원을 산출한다.
+
+
+***
+* 각 휴게소에 대해 15분 단위의 이용 인원수를 구하기 위해 hugeso_count 함수를 정의한다.
+
+* 휴게소 이용 인원을 구하기 위한 단계는 다음과 같다.
+
+
+**1. DSRC 데이터로부터 개별 차량의 이동 경로 데이터 생성**
+  * 경로 데이터는 개별차량ID에 대해 해당 차량이 기지국에 인식된 시각과 인식된 기지국의 도로이정값을 딕셔너리 형태로 저장 후 인식시각에 대해 정렬하여 생성하였다.
+
+**2. 각 휴게소에 대해 휴게소를 포함하는 구간, 휴게소 직전구간, 휴게소 직후구간을 통과한 차량id 및 통행시간 산출**
+  * 기지국과 기지국 사이를 '구간'이라 정의한다.
+
+  * 개별 차량ID에 대해 휴게소를 포함하는 구간, 휴게소 직전구간, 휴게소 직후구간 통행 시간을 계산한다. 예를 들어, 어떤 차량의 휴게소 포함구간 통행시간은 (휴게소\ 직후\ 기지국(j+1)을\ 통과한\ 시각) - (휴게소\ 직전\ 기지국(j-1)을\ 통과한\ 시각)(휴게소 직후 기지국(j+1)을 통과한 시각)−(휴게소 직전 기지국(j−1)을 통과한 시각)이다.
+
+**3. 휴게소 이용차량을 판별하는 경계시간 계산 후 휴게소 이용차량 판별**
+  *경계시간은 다음과 같다. 경계시간 = (휴게소\ 직전\ 구간\ 통행시간의\ 중간값 + 휴게소\ 직후구간\ 통행시간의\ 중간값)\times{0.95}경계시간=(휴게소 직전 구간 통행시간의 중간값+휴게소 직후구간 통행시간의 중간값)×0.95
+  *휴게소 이용차량은 다음 조건을 만족하는 차량이다. (개별\ 차량의\ 휴게소\ 포함구간\ 통행시간) >= 경계시간(개별 차량의 휴게소 포함구간 통행시간)>=경계시간
+
+**4. 휴게소를 이용한 차량에 대해 차종별로 가중치를 두어 휴게소 이용 인원 산출**
+  *휴게소 이용차량대수로부터 휴게소 이용인원을 계산하기 위해 차종별로 탑승 인원을 가정하여 곱하는 방식으로 계산하였다.
+
+  *차종별 탑승 인원은 다음 표를 참고하여 보수적으로 산정하였다.
+
+![출처: 경기고속도로(주) 홈페이지 통행료 안내 (http://www.ggex.co.kr/road/tolls.do)](https://drive.google.com/uc?export=view&id=1mZb6WOaSC2IbArnArgaz6eJh64moJcOt)
+출처: 경기고속도로(주) 홈페이지 통행료 안내 (http://www.ggex.co.kr/road/tolls.do)
+
+* 1종(소형): 명절 연휴에 1인~가족단위로 이동하는 경우가 많다는 사실을 감안하여 승용차로 가정 후 탑승 인원 4인으로 계산
+* 2종(중형): 명절 연휴에 버스 이용객이 많다는 사실을 감안하여 17인승 이상 32인승 이하 승합차로 가정 후 최대 탑승 인원인 32인으로 계산
+* 3종(대형차): 33인승 이상 승합차로 가정 후 일반 고속버스 최대 탑승 인원인 45인으로 계산
+* 추후 파생변수로 사용하기 위해 휴게소별 평균 체류시간을 구한다.
+개별차량의\ 휴게소\ 체류시간 = (개별차량의\ 포함구간\ 통행시간) - (포함구간\ 통행시간의\ 중간값)개별차량의 휴게소 체류시간=(개별차량의 포함구간 통행시간)−(포함구간 통행시간의 중간값)
+
+
+***
+* 휴게소 이용차량 판별은 <김해, 이환필, 권철우, 박성호, 박상민, 윤일수 (2018) 유동인구 빅데이터 기반 고속도로 휴게소 혼잡지표 개발 연구, 한국ITS학회논문지, 17:4, 99-111> 논문 66-67p에 제시된 방법을 활용하였다.
+* 개별 차량의 휴게소 체류시간 산정 방법은 <DSRC 활용방법 참고자료-한국도로교통공사_차량 통행경로 분석체계 및 활용 고도화 방안(2018)> 41p에 제시된 식을 활용하였다.
+
+<pre>
+<code>
+## 휴게소 이용인원 & 평균체류시간 구하는 함수
+
+def hugeso_count(data): # 매개변수로 하루치 dsrc 하행 데이터를 입력 (예: dsrc20190204_down)
+    
+    import math
+    ## 휴게소 이용차량을 뽑아내기 위해 먼저 개별 차량에 대한 경로 데이터를 생성
+    df = data[['가상OBU_ID', 'DSRC차종구분명', 'datetime', 'datetime_15', '도로이정']].sort_values(by='datetime') # 필요한 컬럼만 추출 후 datetime 기준 정렬
+    route_df = df.groupby('가상OBU_ID').apply(lambda x: dict(zip(x.datetime, x.도로이정))).reset_index(name='route') # 개별 차량에 대한 경로 데이터 (시간에 따른 도로이정값 나열)
+
+    car_list = list(df['가상OBU_ID'].unique()) # 데이터에 존재하는 모든 차량의 가상OBU_ID 리스트
+
+    count_list = [] # 최종적으로 휴게소 이용인원이 담길 빈 리스트
+    mean_time_list = [] # 휴게소별 평균체류시간이 담길 빈 리스트
+
+    for name in 휴게소명: # 모든 휴게소에 대해서 반복
+        ## 각 휴게소 근처 4개의 도로이정값을 저장 
+        bb = hugeso_info_down.loc[hugeso_info_down['휴게소명']==name,'j-2'].values[0]
+        b = hugeso_info_down.loc[hugeso_info_down['휴게소명']==name,'j-1'].values[0]
+        a = hugeso_info_down.loc[hugeso_info_down['휴게소명']==name,'j+1'].values[0]
+        aa = hugeso_info_down.loc[hugeso_info_down['휴게소명']==name,'j+2'].values[0]
+        
+        # 휴게소 근처 각 구간을 통과한 차량의 가상OBU_ID와 구간 통행시간이 담길 빈 리스트
+        직전구간_차량id = [] ; 직전구간통행시간 = []
+        포함구간_차량id = [] ; 포함구간통행시간 = []
+        직후구간_차량id = [] ; 직후구간통행시간 = []
+        
+        for car_id in car_list: # 모든 차량에 대해 반복
+            route_dic = route_df.loc[route_df['가상OBU_ID']==car_id,'route'].values[0] # 각 차량의 경로 데이터 ({datetime: 도로이정}의 딕셔너리)
+            route_doroid_list = list(route_dic.values()) # 경로데이터에서 뽑아온 도로이정 리스트
+    
+            if np.isin(bb, route_doroid_list) & np.isin(b, route_doroid_list): # 차량의 경로가 직전구간의 도로이정을 포함한다면
+                직전_pass_time = [passtime for passtime, doroid in route_dic.items() if doroid == b][-1] - [passtime for passtime, doroid in route_dic.items() if doroid == bb][0] # 직전구간 통행시간
+                직전구간통행시간.append(직전_pass_time.seconds)
+                직전구간_차량id.append(car_id) # 직전구간을 통과한 차량의 가상OBU_ID
+            if np.isin(b, route_doroid_list) & np.isin(a, route_doroid_list): # 차량의 경로가 포함구간의 도로이정을 포함한다면
+                포함_pass_time = [passtime for passtime, doroid in route_dic.items() if doroid == a][-1] - [passtime for passtime, doroid in route_dic.items() if doroid == b][0] # 포함구간 통행시간
+                포함구간통행시간.append(포함_pass_time.seconds)
+                포함구간_차량id.append(car_id) # 포함구간을 통과한 차량의 가상OBU_ID
+            if np.isin(a, route_doroid_list) & np.isin(aa, route_doroid_list): # 차량의 경로가 직후구간의 도로이정을 포함한다면
+                직후_pass_time = [passtime for passtime, doroid in route_dic.items() if doroid == aa][-1] - [passtime for passtime, doroid in route_dic.items() if doroid == a][0] # 직후구간 통행시간
+                직후구간통행시간.append(직후_pass_time.seconds)
+                직후구간_차량id.append(car_id) # 직후구간을 통과한 차량의 가상OBU_ID
+
+        ## 통행시간을 해당 구간의 길이(km)로 나누어 단위 km당 구간통행시간을 구한다
+        단위km당직전구간통행시간 = 직전구간통행시간/(bb-b) 
+        단위km당직후구간통행시간 = 직후구간통행시간/(a-aa)
+        단위km당포함구간통행시간 = 포함구간통행시간/(b-a)
+
+        직전구간_data = pd.concat([pd.DataFrame(직전구간_차량id),pd.DataFrame(단위km당직전구간통행시간)], axis=1) 
+        직전구간_data.columns=['가상OBU_ID','단위km당_직전구간통행시간(초)']
+        직전구간_data = df[df['가상OBU_ID'].isin(직전구간_차량id) & df['도로이정'].isin([bb])].merge(직전구간_data, on='가상OBU_ID')
+        시간당_직전구간_data = 직전구간_data[['datetime_15','단위km당_직전구간통행시간(초)']].groupby('datetime_15').median() # 이상치에 의한 영향이 적은 대푯값인 중간값 사용
+        
+        직후구간_data = pd.concat([pd.DataFrame(직후구간_차량id),pd.DataFrame(단위km당직후구간통행시간)], axis=1) 
+        직후구간_data.columns=['가상OBU_ID','단위km당_직후구간통행시간(초)']
+        직후구간_data = df[df['가상OBU_ID'].isin(직후구간_차량id) & df['도로이정'].isin([a])].merge(직후구간_data, on='가상OBU_ID')
+        시간당_직후구간_data = 직후구간_data[['datetime_15','단위km당_직후구간통행시간(초)']].groupby('datetime_15').median()
+
+        ## 휴게소 이용차량 여부를 판단하기 위한 경계시간 산출
+        경계시간_data = pd.concat([시간당_직전구간_data,시간당_직후구간_data], axis=1)
+        경계시간_data['경계시간(초)'] = (경계시간_data['단위km당_직전구간통행시간(초)'] + 경계시간_data['단위km당_직후구간통행시간(초)'])*0.95 # 경계시간 공식
+        경계시간_data = 경계시간_data['경계시간(초)']
+        
+        포함구간_data = pd.concat([pd.DataFrame(포함구간_차량id),pd.DataFrame(단위km당포함구간통행시간), pd.DataFrame(포함구간통행시간)], axis=1) 
+        포함구간_data.columns=['가상OBU_ID','단위km당_포함구간통행시간(초)', '포함구간통행시간(초)']
+
+        ## 휴게소 체류시간 = 개별 차량의 포함구간 통행시간 - 전체 차량의 포함구간 통행시간의 중간값 
+        포함구간_data['체류시간(초)'] = 포함구간_data['포함구간통행시간(초)'] - np.median(포함구간_data['포함구간통행시간(초)']) # 개별 차량에 대한 휴게소 체류시간
+        포함구간_data = df[df['가상OBU_ID'].isin(포함구간_차량id) & df['도로이정'].isin([b])].merge(포함구간_data, on='가상OBU_ID')
+        포함구간_경계시간 = 포함구간_data.merge(경계시간_data, on='datetime_15')
+        휴게소이용차량 = 포함구간_경계시간[포함구간_경계시간['단위km당_포함구간통행시간(초)'] >= 포함구간_경계시간['경계시간(초)']] # 경계시간을 이용한 휴게소 이용차량 판별
+
+        휴게소이용차량['이용종료시각'] = 휴게소이용차량['datetime'] + 휴게소이용차량['체류시간(초)'].apply(lambda x: timedelta(seconds=x)) # 휴게소 이용차량의 휴게소 이용 종료시각
+        휴게소이용차량['plus'] = (휴게소이용차량['이용종료시각'] - 휴게소이용차량['datetime_15']).apply(lambda x: math.floor(x.seconds/900)) 
+        휴게소이용차량['plus_time'] = 휴게소이용차량['plus'].apply(lambda x: [timedelta(minutes=(i+1)*15) for i in range(x)]) # 체류시간을 15분 단위로 보기
+        휴게소이용차량.reset_index(drop=True,inplace=True)
+
+        휴게소이용차량대수_차종별 = pd.DataFrame(휴게소이용차량.groupby(['datetime_15','DSRC차종구분명']).size(), columns=['이용차량대수']).reset_index() # 체류시간 고려하지 않은 휴게소 이용차량대수
+
+        ## 휴게소 이용차량대수를 체류시간까지 고려하여 업데이트
+        for i in range(len(휴게소이용차량)): # 휴게소이용차량에 대해 반복
+            plus = 휴게소이용차량.loc[i,'plus']
+            for j in range(plus):
+                plus_datetime_15 = 휴게소이용차량.loc[i,'datetime_15'] + 휴게소이용차량.loc[i,'plus_time'][j]
+                plus_차종 = 휴게소이용차량.loc[i,'DSRC차종구분명']
+                indx = (휴게소이용차량대수_차종별['datetime_15']==plus_datetime_15) & (휴게소이용차량대수_차종별['DSRC차종구분명']==plus_차종)
+                휴게소이용차량대수_차종별.loc[indx,'이용차량대수'] = 휴게소이용차량대수_차종별.loc[indx,'이용차량대수'] + 1
+
+        ## 차종별 가중치를 두어 휴게소 이용인원 산출
+        휴게소이용차량대수_차종별['이용인원'] = 휴게소이용차량대수_차종별.apply(lambda x: 4*x['이용차량대수'] if x['DSRC차종구분명']=='1종' else (28*x['이용차량대수'] if x['DSRC차종구분명']=='1종' else(45*x['이용차량대수'])), axis=1)
+        휴게소이용인원 = pd.DataFrame(휴게소이용차량대수_차종별.groupby('datetime_15').sum()['이용인원']).reset_index()
+        휴게소이용인원.loc[:,'휴게소명'] = name
+
+        count_list.append(np.array(휴게소이용인원))
+        
+        ## 휴게소별 평균 체류시간
+        평균체류시간 = np.array([name, 휴게소이용차량['체류시간(초)'].mean()])
+        mean_time_list.append(평균체류시간)
+        
+        print(name, '완료')
+    return count_list, mean_time_list
+DSRC 데이터에 hugeso_count 함수를 적용하여 휴게소 이용인원 및 평균 체류시간을 구한다.
+
+
+# 모든 날짜에 대해 
+count_20190204, time_20190204 = hugeso_count(dsrc20190204_down)
+count = pd.DataFrame(columns=['datetime_15','이용인원','휴게소명'])
+for i in range(len(휴게소명)):    
+    count_piece = pd.DataFrame(count_20190204[i], columns=['datetime_15','이용인원','휴게소명'])
+    count = count.append(count_piece) 
+count.to_csv('hugeso_count_20190204.csv')
+del count
+
+count_20190205, time_20190205 = hugeso_count(dsrc20190205_down)
+count = pd.DataFrame(columns=['datetime_15','이용인원','휴게소명'])
+for i in range(len(휴게소명)):    
+    count_piece = pd.DataFrame(count_20190205[i], columns=['datetime_15','이용인원','휴게소명'])
+    count = count.append(count_piece) 
+count.to_csv('hugeso_count_20190205.csv')
+del count
+
+count_20200124, time_20200124 = hugeso_count(dsrc20200124_down)
+count = pd.DataFrame(columns=['datetime_15','이용인원','휴게소명'])
+for i in range(len(휴게소명)):    
+    count_piece = pd.DataFrame(count_20200124[i], columns=['datetime_15','이용인원','휴게소명'])
+    count = count.append(count_piece) 
+count.to_csv('hugeso_count_20200124.csv')
+del count
+
+count_20200125, time_20200125 = hugeso_count(dsrc20200125_down)
+count = pd.DataFrame(columns=['datetime_15','이용인원','휴게소명'])
+for i in range(len(휴게소명)):    
+    count_piece = pd.DataFrame(count_20200125[i], columns=['datetime_15','이용인원','휴게소명'])
+    count = count.append(count_piece) 
+count.to_csv('hugeso_count_20200125.csv')
+del count
+</code>
+</pre>
+
+<pre>
+<code>
+# 휴게소 이용인원 데이터 불러오기 
+hugeso_count_20190204 = pd.read_csv('hugeso_count_20190204.csv', parse_dates=['datetime_15'])
+hugeso_count_20190205 = pd.read_csv('hugeso_count_20190205.csv', parse_dates=['datetime_15'])
+
+hugeso_count_2019 = pd.concat([hugeso_count_20190204, hugeso_count_20190205]) # 2019년 설 명절의 휴게소 이용인원 데이터 
+hugeso_count_2019.drop(['Unnamed: 0'], axis=1, inplace=True)
+hugeso_count_2019.reset_index(drop=True, inplace=True)
+
+hugeso_count_20200124 = pd.read_csv('hugeso_count_20200124.csv', parse_dates=['datetime_15'])
+hugeso_count_20200125 = pd.read_csv('hugeso_count_20200125.csv', parse_dates=['datetime_15'])
+
+hugeso_count_2020 = pd.concat([hugeso_count_20200124, hugeso_count_20200125]) # 2020년 설 명절의 휴게소 이용인원 데이터 
+hugeso_count_2020.drop(['Unnamed: 0'], axis=1, inplace=True)
+hugeso_count_2020.reset_index(drop=True, inplace=True)
+</code>
+</pre>
+
+<pre>
+<code>
+# final 데이터에 휴게소이용인원 컬럼 추가
+data_list = [hugeso_count_2019, hugeso_count_2020]
+for data in data_list:
+    for i in range(len(data)):
+        indx = (final['datetime_15']==data.loc[i,'datetime_15']) & (final['휴게소명']==data.loc[i,'휴게소명'])
+        final.loc[indx,'이용인원'] = data.loc[i,'이용인원']
+
+
+# 휴게소 이용인원 결측치 채우기 (보간법)
+final.index = final['datetime_15'] ; final.index.name=None # datetime 인덱스로 바꾸기
+for month in range(2):
+    for name in 휴게소명:
+        final.loc[(final['datetime_15'].dt.month==month+1)&(final['휴게소명']==name),'이용인원'] = final.loc[(final['datetime_15'].dt.month==month+1)&(final['휴게소명']==name),'이용인원'].interpolate(method='time')
+final[['휴게소명','datetime_15','이용인원']].head()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105112017-7886db00-5b05-11eb-92c4-c3c44384957c.png)
+
+
+## 본론2. 모델링
+
+### 2-1.문제 정의 및 타겟변수 생성
+
+* 본 분석의 목적은 휴게소의 밀집도를 실시간 모니터링 및 예측하여, 인원을 효과적으로 분산시키는 것이다. 이를 위해 고속도로 이용 차량의 탑승자에게 특정 휴게소의 15분 후 밀집 위험도를 사전에 예측하여 알려주고, 해당 휴게소의 예측 위험도가 높을 경우 근처 드라이브스루 휴게소 이용을 추천할 수 있다.
+* 코로나19의 확산 위험 측면에서, 밀집도는 곧 위험도라고 할 수 있다. 따라서 본 분석에서는 연속값인 밀집도를 "코로나 혹산 위험도"라는 범주형 지표로 대응시켜 1단계, 2단계, 3단계로 나누어 표시하기로 한다.
+* 따라서 특정 휴게소의 "15분 후의 코로나 확산 위험도"를 예측하는 문제로 정의될 수 있다.
+
+**피처 엔지니어링**
+
+먼저 피처 엔지니어링을 통해 휴게소 밀집도 및 코로나 확산 위험도에 유의미한 영향을 줄만한 다양한 파생변수를 생성한다.
+
+* 휴게소의 일반적 특성: 주차장 현황, 상대적 위치, 평균 이용인원, 평균 체류시간
+* 날짜 및 시간 관련: 시간대(hour), 오전/오후 여부, 식사 시간대 여부, 밀집도 높은 시간대 여부, 연휴 몇째날인지
+* 교통량 관련: IC 구간 교통량, 평균속도, 휴게소 근처 구간의 밀도교통량
+* 휴게소 근처 교통사고 발생 여부
+
+<pre>
+<code>
+## 파생변수 만들기
+
+### 휴게소의 일반적 특성
+# 휴게소의 주차장 현황
+hugeso_pl_info = pd.read_excel('../data/졸음쉼터 및 휴게소 관련 데이터/한국도로공사_휴게소 주차장 현황_20200630.xlsx', encoding='utf-8')  # 휴게소 정보 데이터 
+hugeso_pl_info = hugeso_pl_info[hugeso_pl_info['휴게소명'].apply(lambda x: '(부산)' in x)].drop(['본부','노선'], axis=1)  # 경부선만 추출
+hugeso_pl_info['휴게소명'] = hugeso_pl_info['휴게소명'].replace('천안(부산)', '천안호두(부산)')
+hugeso_pl_info.rename(columns = lambda x: "휴게소주차장_" + x, inplace = True)
+final = pd.merge(final, hugeso_pl_info, how='left', left_on='휴게소명', right_on='휴게소주차장_휴게소명').drop('휴게소주차장_휴게소명', axis=1)
+# 안성(부산) 오류 발생하여 직접 추가(479 432 47)
+final.loc[final['휴게소명'] == '안성(부산)', '휴게소주차장_합계'] = 479
+final.loc[final['휴게소명'] == '안성(부산)', '휴게소주차장_소형'] = 432
+final.loc[final['휴게소명'] == '안성(부산)', '휴게소주차장_대형'] = 47
+
+# 휴게소의 상대적 위치
+final['도로이정(추정치)'] = (final['j-1'] + final['j+1'])/2
+final['상대적 위치'] = final['도로이정(추정치)'].apply(lambda x: [indx for indx, doroid in enumerate(sorted(final['도로이정(추정치)'].unique())) if x==doroid][0]) 
+
+# 휴게소별 평균 이용인원
+for name in 휴게소명:
+    final.loc[final['휴게소명'] == name,'평균이용인원'] = final.loc[final['휴게소명'] == name,'이용인원'].mean()
+
+# 휴게소별 평균 체류시간
+평균체류시간 = pd.read_csv('평균체류시간.csv')  
+평균체류시간['평균체류시간'] = 평균체류시간.iloc[:-1,:-1].drop(['휴게소명'],axis=1).apply(lambda x: x.mean(), axis=1)
+평균체류시간 = 평균체류시간.iloc[:-1,[0,-1]]
+final = final.merge(평균체류시간, on='휴게소명')
+
+### 날짜 및 시간 관련
+# hour
+final['hour'] = final['datetime_15'].dt.hour # hour
+
+# 오전/오후
+final['오전/오후'] = final['hour'].apply(lambda x: 1 if (12<=x<=23) else 0)
+
+# 점심/저녁 식사 시간대 여부
+final['식사시간대'] = final['hour'].apply(lambda x: 1 if (11<=x<=14) | (17<=x<=20) else 0)
+
+# 밀집도높은 시간대 여부
+final['밀집도높은시간대'] = final['hour'].apply(lambda x: 1 if (12<=x<=16) else 0)
+
+# 연휴 몇째날인지 (1: 첫째날, 0: 둘째날)
+final['연휴첫째날'] = final['datetime_15'].apply(lambda x: 1 if (x.day==4)|(x.day==24) else 0)
+
+### 교통량 관련
+# IC 구간 교통량 & 평균속도
+AS = pd.read_csv('AS.csv')
+AS['교통량/구간길이(km)'] = AS['교통량/구간길이(km)'].apply(lambda x: float(str(x)[:-2].replace(',', '')))
+AS['date'] = pd.to_datetime(AS['date'])
+AS.drop(['Unnamed: 0', '구간', '시간', '구간길이(km)', '구간길이(도로이정)', '교통량/구간길이(도로이정)'], axis=1, inplace=True)
+
+for i in range(len(AS)):
+    indx = (final['datetime_15'].dt.date == AS.loc[i,'date']) & (final['hour'] == AS.loc[i,'hour']) & (final['휴게소명'] == AS.loc[i,'휴게소명'])
+    final.loc[indx,'교통량/구간길이(km)'] = AS.loc[i,'교통량/구간길이(km)']
+    final.loc[indx,'교통량(대)'] = AS.loc[i,'교통량(대)']
+    final.loc[indx,'평균속도(km/h)'] = AS.loc[i,'평균속도(km/h)']
+
+### 교통사고 발생여부
+acc = pd.read_excel('final2.xlsx')
+acc['datetime_15'] = pd.to_datetime(acc['datetime_15'])
+acc = acc.loc[acc['datetime_15'].dt.date.isin([date(2019,2,4),date(2019,2,5),date(2020,1,24),date(2020,1,25)]),['datetime_15','사고']]
+accident = acc[acc['사고']==1].reset_index(drop=True)
+
+final['교통사고발생'] = 0
+for i in range(len(accident)):
+    final.loc[final['datetime_15'] == accident.loc[i,'datetime_15'],'교통사고발생'] = 1
+</code>
+</pre>
+
+**타겟변수 컬럼 추가**
+
+* 타겟변수인 "15분 후 코로나 확산 위험도"를 정의하기 위해 먼저 밀집도를 계산한 후, 이를 바탕으로 코로나 확산 위험도를 1단계, 2단계, 3단계로 라벨링 한다.
+
+위에서 구한 휴게소 이용인원을 활용하여 다음과 같이 휴게소 밀집도를 계산할 수 있다. 휴게소\ 밀집도 = \frac{휴게소\ 이용\ 인원}{휴게소\ 건물\ 면적}휴게소 밀집도=휴게소 건물 면적휴게소 이용 인원​
+
+그러나 본 분석의 취지는 코로나19 확산 측면에서의 휴게소 밀집 위험도를 예측하는 것이므로 다음 사항을 고려하여 휴게소 밀집도를 재정의하기로 한다.
+
+코로나19 바이러스는 사람간 2m 이상 간격을 두었을 때 감염률이 9.8% 감소한다고 한다.
+
+![](https://drive.google.com/uc?export=view&id=1gyNGIzETLSKjvIIiWNn41p18XiAeboIB)
+
+다음 그림과 같이 2m 거리두기를 했을 때 한 명이 차지하는 면적은 약 1^2{\pi}\ m^2 = 3.14\ m^212π m2=3.14 m2이다.
+
+따라서 건물 면적을 {\pi} = 3.14π=3.14로 나눈 값이 코로나19로부터 안전하기 위한 최대 수용 인원 이라고 볼 수 있으므로 휴게소 밀집도는 다음과 같이 정의된다. 
+{최대 수용 인원} = \frac{휴게소\ 건물 면적}{3.14\ m^2}최대수용인원=3.14 m2휴게소 건물면적​
+{휴게소\ 밀집도} = \frac{휴게소\ 이용인원}{최대 수용 인원}휴게소 밀집도=최대수용인원휴게소 이용인원​
+
+휴게소 데이터에는 휴게소의 건물 면적이 아닌 도로점용면적만 나와있으므로 다음 식을 활용해 휴게소 건물 면적을 계산한다. 
+{휴게소\ 건물\ 면적} = {도로점용면적} - {주차장\ 면적}휴게소 건물 면적=도로점용면적−주차장 면적
+
+이 때, 주차장 면적은 다음 그림을 참고하여 
+{휴게소\ 주차장\ 면적} = {(소형차\ 주차면수)}\times{2.3}\times{5}\ m^2 + {(대형차\ 주차면수)}\times{3.25}\times{13}\ m^2휴게소 주차장 면적=(소형차 주차면수)×2.3×5 m2+(대형차 주차면수)×3.25×13 m2와 같이 계산한다.
+
+![](https://drive.google.com/uc?export=view&id=1ROCLVD6z-xL9K7qBMJclUhK045E0DMLt)
+
+출처: 주차구획의 표준규격 (소형차/대형차/특수대형차) (https://grumi912.blog.me/150111813894)
+
+<pre>
+<code>
+# 휴게소 밀집도
+final['주차장면적'] = final['휴게소주차장_소형']*2.3*5 + final['휴게소주차장_대형']*3.25*13
+final['건물면적'] = final['도로점용면적'] - final['주차장면적']
+final['밀집도'] = final['이용인원']/(final['건물면적']/math.pi)
+
+# 휴게소별 평균 밀집도
+for name in 휴게소명:
+    final.loc[final['휴게소명'] == name,'평균밀집도'] = final.loc[final['휴게소명'] == name,'밀집도'].mean()
+final[['휴게소명','datetime_15','밀집도']].head()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105112504-84bf6800-5b06-11eb-8459-ee6bd866985c.png)
+
+<pre>
+<code>
+# 밀집도 분포
+plt.figure(figsize=(8,5))
+sns.distplot(final['밀집도'])
+plt.title("밀집도 분포",fontdict={'fontsize':15})
+</code>
+</pre>
+
+Text(0.5, 1.0, '밀집도 분포')
+
+![](https://user-images.githubusercontent.com/38639197/105112630-ccde8a80-5b06-11eb-91f3-ed5336eb769d.png)
+
+<pre>
+<code>
+final['밀집도'].describe()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105112798-0fa06280-5b07-11eb-9251-0e20d110524d.png)
+
+밀집도를 살펴보면 왼쪽으로 치우치고 오른쪽 꼬리가 매우 긴 분포임을 알 수 있다.
+
+연속값인 밀집도를 기반으로 코로나 확산 위험도를 1, 2, 3단계로 라벨링하기 위해 **K-Means Clustering**을 진행한다. 클러스터 개수를 3으로 지정 후, '밀집도'를 입력변수로 하여 전체 데이터를 3개의 그룹으로 군집화한다. 군집 결과 첫번째 클러스터의 위험도를 1, 두번째 클러스터의 위험도를 2, 세번째 클러스터의 위험도를 3으로 라벨링하여 분류 알고리즘의 예측 타겟변수 '코로나 확산 위험도'를 완성한다.
+
+
+<pre>
+<code>
+## k-means clustering
+from sklearn.cluster import KMeans
+features = ['밀집도']
+
+X = final[features]
+X_train = pd.get_dummies(X)
+
+model = KMeans(n_clusters=3, random_state=0)
+model.fit(X_train)
+y_pred = model.labels_
+
+final['cluster_label'] = y_pred
+</code>
+</pre>
+
+<pre>
+<code>
+# 클러스터링 결과 시각화
+plt.figure(figsize=(8,5))
+sns.lineplot(data=final[final['cluster_label']==0], x='hour', y='밀집도', ci=None, label='위험도 1단계')
+sns.lineplot(data=final[final['cluster_label']==1], x='hour', y='밀집도', ci=None, label='위험도 2단계')
+sns.lineplot(data=final[final['cluster_label']==2], x='hour', y='밀집도', ci=None, label='위험도 3단계')
+plt.title("시간에 따른 휴게소 밀집도", fontdict={'fontsize':15})
+plt.legend()
+plt.show()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105112972-5db56600-5b07-11eb-8cf2-8530350fff87.png)
+
+밀집도를 변수로 하여 n_clusters=3으로 클러스터링 한 결과, 위험도 1단계는 cluster1, 2단계는 cluster2, 3단계는 cluster3으로 군집화되었다고 볼 수 있다.
+위험도 1, 2단계는 전 시간대에 걸쳐 분포하는 반면. 3단계의 경우 6시에서 20시 사이에만 분포하는 것을 알 수 있다.
+
+<pre>
+<code>
+final['위험도'] = final['cluster_label'].apply(lambda x: 1 if x==0 else(2 if x==1 else 3)) 
+</code>
+</pre>
+
+<pre>
+<code>
+final[['휴게소명','datetime_15','밀집도','위험도']].head()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105113160-c0a6fd00-5b07-11eb-82a7-e755ab0d41f8.png)
+
+<pre>
+<code>
+# 위험도 분포
+plt.figure(figsize=(8,5))
+sns.distplot(final['위험도'])
+plt.title("코로나19 확산 위험도 분포",fontdict={'fontsize':15})
+plt.show()
+</code>
+</pre>
+
+![](https://user-images.githubusercontent.com/38639197/105113324-0e236a00-5b08-11eb-9fa8-b0d10b34c000.png)
+
+<pre>
+<code>
+final['위험도'].value_counts()
+</code>
+</pre>
+
+1    2836
+2     848
+3     156
+Name: 위험도, dtype: int64
+
+
+휴게소의 밀집도를 코로나 확산 위험도로 라벨링한 결과, 데이터 수가 1단계 > 2단계 > 3단계 순으로 많은 매우 불균형한 자료의 형태임을 알 수 있다.
+
+<pre>
+<code>
+print("코로나19 확산 위험도 1단계 Range: ", round(final.loc[final['위험도']==1,'밀집도'].min(),3), "~", round(final.loc[final['위험도']==1,'밀집도'].max(),3))
+print("코로나19 확산 위험도 2단계 Range: ", round(final.loc[final['위험도']==2,'밀집도'].min(),3), "~", round(final.loc[final['위험도']==2,'밀집도'].max(),3))
+print("코로나19 확산 위험도 3단계 Range: ", round(final.loc[final['위험도']==3,'밀집도'].min(),3), "~", round(final.loc[final['위험도']==3,'밀집도'].max(),3))
+</code>
+</pre>
+
+코로나19 확산 위험도 1단계 Range:  0.0 ~ 0.045
+코로나19 확산 위험도 2단계 Range:  0.045 ~ 0.148
+코로나19 확산 위험도 3단계 Range:  0.149 ~ 0.429
+
+
+코로나19 확산 위험도의 밀집도 범위를 보면, 1단계는 약 0 ~ 0.2, 2단계는 약 0.2 ~ 0.6, 3단계는 약 0.6 ~1.7로 이루어져있음을 볼 수 있다.
+
+**밀도 교통량 구하기**
+
+![](https://drive.google.com/uc?export=view&id=1GO7BDokS4-A7Fz87gr92kucxWPFgs67-)
+
+* 밀도 교통량은 도로구간에 차량이 얼마나 빽빽하게 들어서있는지를 나타내는 지표로, 15분 간격으로 밀도 교통량 값을 계산하였다. 예를 들어 2월 4일 오후 2시 45분 A 도로구간의 밀도 교통량 값이 높다면, 2월 4일 오후 2시 31분부터 오후 2시 45분 사이 A 도로구간이 정체되었다는 의미이다.
+* 밀도 교통량을 계산한 방법은 다음과 같다. 하루치 DSRC 데이터를 이용해 모든 차량의 경로를 딕셔너리로 만든 뒤, 이전 도로이정을 지나간 시각과 이후 도로이정을 지나간 시각을 토대로 도로구간에 머문 차량의 대수를 구하였다. 예를 들어, i 도로이정 다음에 j 도로이정이 나올 때, 차량 ㄱ이 i 도로이정을 지났다고 찍힌 시각이 오전 8시 6분이고 j 도로이정을 지났다고 찍힌 시각이 오전 8시 18분이라면, 차량 ㄱ은 오전 8시 15분에 반드시 i-j 도로구간을 지났다는 점에 착안하여 도로구간에 머문 차량의 대수를 계산하였다.
+* 그런데 동일한 대수의 차가 있더라도 차종에 따라 밀도 교통량이 달라질 것이다. 예를 들어 길이가 같은 a 도로구간과 b 도로구간에 동일하게 10대의 차량이 있다고 가정하자. 이때 a 도로구간에는 버스 10대가 있고 b 도로구간에는 승용차 10대가 있다면, 같은 10대이더라도 a 도로구간에서 차가 더 밀릴 가능성이 있다. 따라서 차종별로 서로 다른 계수값을 적용하여 밀도 교통량을 구했다.
+* 차종별 계수값은 차종별 장축(차의 길이)의 평균을 사용했다. 차종별로 2개의 차량 모델을 선정하여 해당 차량의 장축의 평균을 내어 계산하였다. 차종분류기준에 차량의 장축에 대한 설명이 없기 때문에 자체적으로 실제 차량의 장축값을 계산하였고, 각 차종에 해당되는 다양한 종류의 차량이 있지만 차종별로 대표적인 2개 차량의 평균값을 사용하기로 했다. 실제 차종별로 참고한 차량모델과 차량별 장축은 다음과 같다(단위: mm).
+  * 1종차량: 현대 소나타(4855), 현대 그랜저(4930)
+  * 2종차량: 현대 카운티 25인승(7085), 현대 에어로타운 24+1인승(8495)
+  * 3종차량: 현대 유니시티 41+1인승(10955), 현대 유니버스 45+1인승(12000)
+
+**차종 설명**
+
+![](https://drive.google.com/uc?export=view&id=1zm2L4zP3nTaqRioIGsyevzgUqPbpjHav)
+
+출처: (주)한가람물류/더 청솔물류 홈페이지 고속도로 통행료 기준표 1종~5종 (http://www.csgls.com/ab-notice_v-177?PB_1416299127=4)
+
+<pre>
+<code>
+def create_density_df(day):
+
+  # 해당일자의 파일 불러오기 
+  df = pd.read_csv('./dsrc'+day+'_down.csv', parse_dates=['datetime','datetime_15']).drop(['Unnamed: 0', 'Unnamed: 0.1'], axis=1)  # 불필요한 열(Unnamed: 0, Unnamed: 0.1) 제거 
+
+  # 도로이정_id 변수를 생성(도로이정 변수를 문자형으로 변환한 것)
+  df['도로이정_id'] = df['도로이정'].astype(str)
+
+  # 차종에 따라 계수 계산
+  # (계수값에 대한 논의 필요)
+  df.loc[df['DSRC차종구분명'] == '1종', '차종계수'] =5.06 # 1종차량(소형차)일 때 차종계수는 1
+  df.loc[df['DSRC차종구분명'] == '2종', '차종계수'] =8.06  # 2종차량(중형차)일 때 차종계수는 2
+  df.loc[df['DSRC차종구분명'] == '3종', '차종계수'] =11.88  # 3종차량(대형차)일 때 차종계수는 3 
+
+  # 인덱싱 다시 설정하기 
+  df.reset_index(drop=True, inplace=True)
+
+  # 경로 만드는 데 필요한 컬럼만 뽑아내어 데이터프레임 daily를 생성 
+  daily = df[['가상OBU_ID', 'datetime', 'datetime_15', '도로이정_id', '차종계수']]
+
+  # 차종별로 정렬 
+  daily = daily.sort_values(by=['가상OBU_ID'], axis=0) 
+
+  # 경로 리스트 생성하기: route_list
+  route_list = daily.groupby(['가상OBU_ID', '차종계수']).apply(lambda x: dict(zip(x.도로이정_id, x.datetime_15))).reset_index(name='route').to_dict(orient='records')
+
+  # 밀도 리스트 생성하기 
+  # 빈 밀도 리스트 생성: density_list
+  density_list = []
+
+  for car_id in range(len(route_list)):
+
+    # 도로이정_id 내림차순(하행 방향)으로 정렬 - route_list 이용 
+    sorted_dic = sorted(route_list[car_id].get('route').items(), reverse=True) 
+
+    # 정렬한 경로 딕셔너리를 list로 저장: id, 차종계수, 시간, 도로_id 순으로 값을 저장 
+    sorted_dic_list = []
+    for id, (doropoint, time) in enumerate(sorted_dic):
+      sorted_dic_list.append([id, route_list[car_id]['차종계수'], time, doropoint])
+
+    # 2번째 차량의 모든 경우에 대해 반복 
+    for i in range(len(sorted_dic_list)-1):
+
+      # 15분 커졌을 때
+      if (sorted_dic_list[i+1][2] - sorted_dic_list[i][2] == timedelta(minutes = 15)):
+        # 도로이정_id가 바뀌지 않았으면: pass 
+        if sorted_dic_list[i][2] == sorted_dic_list[i+1][2]:
+          pass
+        # 도로이정_id가 바뀌었으면
+        else:
+          carid = sorted_dic_list[i][1]
+          cartype = sorted_dic_list[i][1]
+          start_doropoint = sorted_dic_list[i][3]
+          end_doropoint = sorted_dic_list[i+1][3]
+          changetime = sorted_dic_list[i+1][2]
+          # density_list에 시작_도로이정id(start_doropoint), 종료_도로이정id(end_doropoint), 바뀐 시각(changetime)을 density_list에 추가 
+          density_list.append([cartype, start_doropoint, end_doropoint, changetime, ])
+      
+      # 15분 커지지 않았을 때 
+      if (sorted_dic_list[i+1][2] - sorted_dic_list[i][2] != timedelta(minutes = 15)):
+        pass
+  
+  # density_list를 데이터프레임으로 변환
+  density_df = pd.DataFrame(density_list, columns=['차종계수', '시작_도로이정', '종료_도로이정', '시간대'])
+
+  ############  최종 결과물  ############
+  # 차량 대수에 대한 밀도 교통량 데이터프레임: density_df2
+  ##density_df2 = density_df.groupby(['차종계수', '시작_도로이정', '종료_도로이정', '시간대']).size().unstack('시간대', fill_value=0)
+
+  # 차종계수를 곱한 밀도 교통량 데이터프레임: density_df3
+  density_df3 = density_df.pivot_table(index=['차종계수', '시작_도로이정', '종료_도로이정'], columns='시간대', aggfunc=lambda x: np.sum(x.차종계수), fill_value=0) 
+
+  # 차종 구분 없이 시간대별로 합한 최종 밀도 교통량 데이터프레임: density_df4
+  density_df4 = density_df3.groupby(['시작_도로이정','종료_도로이정']).agg('sum')
+  #######################################
+
+  # 데이터 내보내기
+  ##density_df2.to_csv('density%s_carnum.csv' % day)
+  ##density_df3.to_csv('density%s.csv' % day)
+  #density_df4.to_csv('density%s_final.csv' % day)
+  
+create_density_df('20200124')
+create_density_df('20200125')
+create_density_df('20190204')
+create_density_df('20190205')
+</code>
+</pre>
+
+아래 데이터프레임은 최종적으로 만든 밀도 교통량의 중 2020년 설연휴 첫날에 해당하는 데이터이다.
+
+<pre>
+<code>
+# 20200124 밀도교통량
+density20200124_final = pd.read_csv('../data/density20200124_final.csv')
+density20200124_final
+</code>
+</pre>
+
+
